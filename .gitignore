@@ -1,0 +1,42 @@
+# Data files (too large for git)
+*.h5
+*.hdf5
+
+# Model checkpoints
+*.pth
+*.pt
+
+# Feature cache
+cache/
+
+# Optuna database
+optuna_studies/
+
+# Submissions (generated, not source)
+submissions/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# Archives
+*.zip
+*.tar.gz
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Logs (keep summary.csv and run.log in results/, but not epoch CSVs if they get large)
+# Uncomment if needed:
+# results/*_log.csv
+*.tex

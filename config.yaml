@@ -1,0 +1,241 @@
+# config.yaml — Histopathology OOD Classification Experiment Configuration
+
+experiment:
+  seed: 42
+  output_dir: "results"
+  submission_dir: "submissions"
+  cache_dir: "cache/features"
+  macenko_cache: "cache/macenko_ref.pt"
+
+data:
+  train_path: "train.h5"
+  val_path:   "val.h5"
+  test_path:  "test.h5"
+  num_workers: 2   # h5py-per-call is safe with multiprocessing (no thread-local state)
+  pin_memory: true
+
+# -------------------------------------------------------------------------
+# Models
+# -------------------------------------------------------------------------
+models:
+  - name: "dinov2_vits14_frozen_linear"
+    backbone: "dinov2_vits14"
+    freeze_backbone: true
+    unfreeze_last_n_blocks: 0
+    head: "linear"
+    embed_dim: 384
+    use_feature_cache: true
+    layer_lr_decay: 1.0
+
+  - name: "dinov2_vits14_finetune_mlp"
+    backbone: "dinov2_vits14"
+    freeze_backbone: false
+    unfreeze_last_n_blocks: 2
+    head: "mlp2"
+    embed_dim: 384
+    use_feature_cache: false
+    layer_lr_decay: 0.65
+
+  - name: "dinov2_vitb14_finetune_mlp"
+    backbone: "dinov2_vitb14"
+    freeze_backbone: false
+    unfreeze_last_n_blocks: 2
+    head: "mlp2"
+    embed_dim: 768
+    use_feature_cache: false
+    layer_lr_decay: 0.65
+
+  - name: "efficientnet_b2_finetune"
+    backbone: "efficientnet_b2"
+    freeze_backbone: false
+    unfreeze_last_n_blocks: 0
+    head: "custom"
+    embed_dim: 1408
+    use_feature_cache: false
+    layer_lr_decay: 1.0
+
+  - name: "resnet50_finetune"
+    backbone: "resnet50"
+    freeze_backbone: false
+    unfreeze_last_n_blocks: 0
+    head: "custom"
+    embed_dim: 2048
+    use_feature_cache: false
+    layer_lr_decay: 1.0
+
+# -------------------------------------------------------------------------
+# Preprocessing
+# -------------------------------------------------------------------------
+preprocessing:
+  - name: "resize224_imagenet"
+    resize: 224
+    stain_norm: false
+    augment: false
+
+  - name: "resize224_macenko"
+    resize: 224
+    stain_norm: true
+    stain_norm_method: "macenko"
+    augment: false
+
+  - name: "resize224_augment"
+    resize: 224
+    stain_norm: false
+    augment: true
+    augment_params:
+      color_jitter:
+        brightness: 0.2
+        contrast: 0.2
+        saturation: 0.2
+        hue: 0.05
+      hflip_prob: 0.5
+      vflip_prob: 0.5
+
+  - name: "resize224_macenko_augment"
+    resize: 224
+    stain_norm: true
+    stain_norm_method: "macenko"
+    augment: true
+    augment_params:
+      color_jitter:
+        brightness: 0.15
+        contrast: 0.15
+        saturation: 0.15
+        hue: 0.03
+      hflip_prob: 0.5
+      vflip_prob: 0.5
+
+# -------------------------------------------------------------------------
+# Losses
+# -------------------------------------------------------------------------
+losses:
+  - name: "bce_logits"
+    type: "BCEWithLogitsLoss"
+
+  - name: "focal"
+    type: "FocalLoss"
+    gamma: 2.0
+    alpha: 0.25
+
+  - name: "bce_label_smoothing"
+    type: "BCELabelSmoothing"
+    epsilon: 0.1
+
+# -------------------------------------------------------------------------
+# Optimizers
+# -------------------------------------------------------------------------
+optimizers:
+  - name: "adamw"
+    type: "AdamW"
+    lr: 0.0001
+    weight_decay: 0.01
+
+  - name: "sgd_momentum"
+    type: "SGD"
+    lr: 0.01
+    momentum: 0.9
+    weight_decay: 0.0001
+
+  - name: "adam_baseline"
+    type: "Adam"
+    lr: 0.001
+    weight_decay: 0.0
+
+# -------------------------------------------------------------------------
+# Training defaults
+# -------------------------------------------------------------------------
+training:
+  batch_size: 32
+  num_epochs: 30
+  patience: 8
+  scheduler: "cosine"
+  warmup_epochs: 2
+  gradient_clip: 1.0
+  mixed_precision: true
+
+# -------------------------------------------------------------------------
+# Optuna hyperparameter search
+# -------------------------------------------------------------------------
+optuna:
+  enabled: true
+  n_trials: 20
+  direction: "maximize"
+  metric: "val_accuracy"
+  pruner: "MedianPruner"
+  sampler: "TPESampler"
+  study_name: "histo_ood"
+  storage: "sqlite:///optuna_studies/histo_ood.db"
+  n_startup_trials: 5
+  pruning_warmup_steps: 5
+  # target_model is auto-filled by run_experiments.py after priority phase
+  target_model: "dinov2_vits14_finetune_mlp"
+
+# -------------------------------------------------------------------------
+# Experiment grid: priority runs first, then ablation
+# -------------------------------------------------------------------------
+grid:
+  # Priority experiments (run first, in order)
+  # Format: model, preprocessing, loss, optimizer, optional batch_size override
+  priority_experiments:
+    - model: "dinov2_vits14_frozen_linear"
+      preprocessing: "resize224_imagenet"
+      loss: "bce_logits"
+      optimizer: "adamw"
+      batch_size: 128      # can use large batch — only head trains
+
+    - model: "dinov2_vits14_finetune_mlp"
+      preprocessing: "resize224_imagenet"
+      loss: "bce_logits"
+      optimizer: "adamw"
+      batch_size: 32
+
+    - model: "dinov2_vitb14_finetune_mlp"
+      preprocessing: "resize224_imagenet"
+      loss: "bce_logits"
+      optimizer: "adamw"
+      batch_size: 16
+
+    # Targeted regularization experiments on best model (ViT-S)
+    - model: "dinov2_vits14_finetune_mlp"
+      preprocessing: "resize224_augment"
+      loss: "bce_logits"
+      optimizer: "adamw"
+      batch_size: 32
+      lr: 0.00005            # half the lr → less overfitting
+      weight_decay: 0.05     # stronger regularization
+
+    - model: "dinov2_vits14_finetune_mlp"
+      preprocessing: "resize224_augment"
+      loss: "bce_label_smoothing"
+      optimizer: "adamw"
+      batch_size: 32
+      lr: 0.00005
+      weight_decay: 0.05
+
+    - model: "efficientnet_b2_finetune"
+      preprocessing: "resize224_augment"
+      loss: "bce_logits"
+      optimizer: "adamw"
+      batch_size: 32
+
+    - model: "resnet50_finetune"
+      preprocessing: "resize224_augment"
+      loss: "bce_logits"
+      optimizer: "adamw"
+      batch_size: 32
+
+  # Ablation experiments: test loss/optimizer variations on the best model
+  # These are auto-generated by run_experiments.py after the priority phase
+  ablation_models:
+    - "dinov2_vitb14_finetune_mlp"   # or overridden by best_model after priority runs
+  ablation_preprocessings:
+    - "resize224_imagenet"
+    - "resize224_augment"
+  ablation_losses:
+    - "bce_logits"
+    - "focal"
+    - "bce_label_smoothing"
+  ablation_optimizers:
+    - "adamw"
+    - "sgd_momentum"
+    - "adam_baseline"
